@@ -1,0 +1,68 @@
+<section class="register">
+  <mat-card appearance="outlined">
+    <mat-card-header>
+      <mat-card-title>Crear cuenta</mat-card-title>
+    </mat-card-header>
+
+    <mat-card-content>
+      <form class="register-form" (submit)="submit($event)">
+        <mat-form-field>
+          <mat-label>Usuario</mat-label>
+          <input matInput autocomplete="username" [formField]="registerForm.username" />
+          @for (error of registerForm.username().errors(); track error) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+
+        <mat-form-field>
+          <mat-label>Correo electrónico</mat-label>
+          <input
+            matInput
+            type="email"
+            placeholder="pat@ejemplo.com"
+            autocomplete="email"
+            [formField]="registerForm.email"
+          />
+          @for (error of registerForm.email().errors(); track error) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+
+        <mat-form-field>
+          <mat-label>Contraseña</mat-label>
+          <input
+            matInput
+            autocomplete="new-password"
+            [type]="hide() ? 'password' : 'text'"
+            [formField]="registerForm.password"
+          />
+          <button
+            matIconButton
+            matSuffix
+            type="button"
+            (click)="clickEvent($event)"
+            [attr.aria-label]="hide() ? 'Mostrar contraseña' : 'Ocultar contraseña'"
+            [attr.aria-pressed]="hide()"
+          >
+            <mat-icon>{{ hide() ? 'visibility_off' : 'visibility' }}</mat-icon>
+          </button>
+          @for (error of registerForm.password().errors(); track error) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+
+        @if (errorMessage()) {
+          <p class="register-error" role="alert">{{ errorMessage() }}</p>
+        }
+
+        <button matButton="filled" type="submit" [disabled]="loading()">
+          {{ loading() ? 'Creando cuenta...' : 'Crear cuenta' }}
+        </button>
+
+        <p class="register-link">
+          ¿Ya tienes cuenta? <a routerLink="/login">Inicia sesión</a>
+        </p>
+      </form>
+    </mat-card-content>
+  </mat-card>
+</section>

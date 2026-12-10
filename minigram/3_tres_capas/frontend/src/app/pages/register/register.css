@@ -1,0 +1,32 @@
+.register {
+  display: flex;
+  justify-content: center;
+}
+
+.register mat-card {
+  width: 100%;
+  max-width: 400px;
+}
+
+.register-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 16px;
+}
+
+.register-form button[type='submit'] {
+  align-self: flex-end;
+}
+
+.register-error {
+  margin: 0;
+  color: var(--mat-sys-error);
+  font: var(--mat-sys-body-small);
+}
+
+.register-link {
+  margin: 0;
+  text-align: center;
+  font: var(--mat-sys-body-small);
+}
