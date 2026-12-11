@@ -10,13 +10,13 @@ import { catchError, map, switchMap } from 'rxjs/operators';
 })
 export class RestApiService {
 
-  private apiURL = 'http://localhost:3000';
-  // El microservicio de likes corre en su propio contenedor/puerto (1_likes).
-  private likesURL = 'http://localhost:3001';
-  // El microservicio de comentarios corre en su propio contenedor/puerto (2_comments).
-  private commentsURL = 'http://localhost:3002';
-  // El microservicio de posts/imagenes corre en su propio contenedor/puerto (3_posts).
-  private postsURL = 'http://localhost:3003';
+  // Todas las peticiones pasan por Traefik en el mismo origen que el frontend.
+  // Al usar rutas relativas no depende del host ni de puertos publicados.
+  private readonly authURL = '/auth';
+  private readonly likesURL = '/like';
+  private readonly commentsURL = '/comments';
+  private readonly postsURL = '/posts';
+  private readonly uploadsURL = '/uploads';
   private http = inject(HttpClient);
 
   private jwtTokenKey = 'jwt_token';
@@ -35,14 +35,14 @@ export class RestApiService {
   listPosts(): Observable<FeedResponse> {
     const token = this.getToken();
 
-    return this.http.get<FeedResponse>(this.postsURL + '/posts/feed', {
+    return this.http.get<FeedResponse>(`${this.postsURL}/feed`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
   }
 
   // Construyo la URL completa de la imagen servida por el microservicio de posts.
   imageUrl(filename: string): string {
-    return `${this.postsURL}/uploads/${filename}`;
+    return `${this.uploadsURL}/${filename}`;
   }
 
   // Devuelvo el nombre del usuario.
@@ -61,7 +61,7 @@ export class RestApiService {
     console.log('Attempting login with username:', username);
 
     return this.http.post<{ token: string }>(
-      this.apiURL + '/auth/login',
+      `${this.authURL}/login`,
       { username, password }
     ).pipe(
       map((data) => {
@@ -98,7 +98,7 @@ export class RestApiService {
     password: string
   ): Observable<{ success: boolean; message?: string }> {
     return this.http.post(
-      this.apiURL + '/auth/register',
+      `${this.authURL}/register`,
       { username, email, password },
       { responseType: 'text' }
     ).pipe(
@@ -137,7 +137,7 @@ export class RestApiService {
   // Lista los comentarios de un post (microservicio 2_comments).
   listComments(postId: number): Observable<Comment[]> {
     return this.http.get<Comment[]>(
-      `${this.commentsURL}/comments/list/${postId}`,
+      `${this.commentsURL}/list/${postId}`,
       { headers: this.authHeaders() }
     );
   }
@@ -145,7 +145,7 @@ export class RestApiService {
   // Crea un comentario en un post (microservicio 2_comments).
   createComment(postId: number, content: string): Observable<Comment> {
     return this.http.post<Comment>(
-      `${this.commentsURL}/comments/create/${postId}`,
+      `${this.commentsURL}/create/${postId}`,
       { comment: content },
       { headers: this.authHeaders() }
     );
@@ -154,7 +154,7 @@ export class RestApiService {
   // Borra un comentario propio (microservicio 2_comments).
   deleteComment(commentId: number): Observable<{ success: boolean }> {
     return this.http.post<{ success: boolean }>(
-      `${this.commentsURL}/comments/delete/${commentId}`,
+      `${this.commentsURL}/delete/${commentId}`,
       {},
       { headers: this.authHeaders() }
     );
@@ -163,7 +163,7 @@ export class RestApiService {
   // Indica si he dado like a un post (microservicio 1_likes).
   doILike(postId: number): Observable<{ liked: boolean }> {
     return this.http.get<{ liked: boolean }>(
-      `${this.likesURL}/like/doILike/${postId}`,
+      `${this.likesURL}/doILike/${postId}`,
       { headers: this.authHeaders() }
     );
   }
@@ -171,7 +171,7 @@ export class RestApiService {
   // Devuelve el total de likes de un post (microservicio 1_likes).
   countLike(postId: number): Observable<{ count: number }> {
     return this.http.get<{ count: number }>(
-      `${this.likesURL}/like/count/${postId}`,
+      `${this.likesURL}/count/${postId}`,
       { headers: this.authHeaders() }
     );
   }
@@ -179,7 +179,7 @@ export class RestApiService {
   // Da o quita el like de un post (microservicio 1_likes).
   toggleLike(postId: number): Observable<{ liked: boolean; count: number }> {
     return this.http.get<{ liked: boolean; count: number }>(
-      `${this.likesURL}/like/switch-like/${postId}`,
+      `${this.likesURL}/switch-like/${postId}`,
       { headers: this.authHeaders() }
     );
   }
@@ -192,13 +192,13 @@ export class RestApiService {
     imageData.append('image', image);
 
     return this.http.post<{ filename: string }>(
-      `${this.postsURL}/posts/upload-image`,
+      `${this.postsURL}/upload-image`,
       imageData,
       { headers: this.authHeaders() }
     ).pipe(
       switchMap(({ filename }) =>
         this.http.post<{ message?: string }>(
-          `${this.postsURL}/posts/create-post`,
+          `${this.postsURL}/create-post`,
           { caption, image_filename: filename },
           { headers: this.authHeaders() }
         )
@@ -210,7 +210,7 @@ export class RestApiService {
   // Borra un post en el microservicio de posts.
   deletePost(postId: number): Observable<{ success: boolean }> {
     return this.http.get<{ success: boolean }>(
-      `${this.postsURL}/posts/delete-post/${postId}`,
+      `${this.postsURL}/delete-post/${postId}`,
       { headers: this.authHeaders() }
     );
   }

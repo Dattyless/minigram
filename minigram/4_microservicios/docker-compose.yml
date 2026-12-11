@@ -1,33 +1,60 @@
 ﻿
 services:
+  traefik:
+    image: traefik:v3.8
+    container_name: traefik
+    labels:
+      - "traefik.enable=false"
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--entrypoints.web.address=:80"
+      - "--providers.docker.network=dmz_network"
+      - "--log.level=DEBUG"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - dmz_network
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: frontend
-    ports:
-      - "4200:4200"
+    labels:
+      - "traefik.enable=true"
+      # El frontend es el catch-all del host: prioridad baja para que las rutas
+      # de los microservicios tengan preferencia.
+      - "traefik.http.routers.frontend.rule=Host(`frontend.localhost`)"
+      - "traefik.http.routers.frontend.priority=1"
+      - "traefik.http.services.frontend.loadbalancer.server.port=4200"
+      - "traefik.docker.network=dmz_network"
     networks:
-      - dos_capas_network
+      - dmz_network
 
-  backend:
+  microservicio_auth:
     build:
-      context: ./backend
+      context: ./4_auth
       dockerfile: Dockerfile
-    container_name: backend
-    ports:
-      - "3000:3000"
+    container_name: microservicio_auth
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.microservicio_auth.rule=Host(`frontend.localhost`) && PathPrefix(`/auth`)"
+      - "traefik.http.routers.microservicio_auth.priority=10"
+      - "traefik.http.services.microservicio_auth.loadbalancer.server.port=3000"
+      - "traefik.docker.network=dmz_network"
     environment:
       - DB_HOST=bbdd
       - DB_PORT=5432
       - DB_NAME=monolito
       - DB_USER=usuario
       - DB_PASSWORD=123456
-    volumes:
-      - ./backend/uploads:/app/uploads
     networks:
-      - dos_capas_network
+      - dmz_network
+      - internal_network
     depends_on:
       bbdd:
         condition: service_healthy
@@ -37,8 +64,6 @@ services:
       context: ./1_likes
       dockerfile: Dockerfile
     container_name: microservicio_likes
-    ports:
-      - "3001:3000"
     environment:
       - DB_HOST=bbdd
       - DB_PORT=5432
@@ -48,7 +73,14 @@ services:
     volumes:
       - ./1_likes/uploads:/app/uploads
     networks:
-      - dos_capas_network
+      - dmz_network
+      - internal_network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.microservicio_likes.rule=Host(`frontend.localhost`) && PathPrefix(`/like`)"
+      - "traefik.http.routers.microservicio_likes.priority=10"
+      - "traefik.http.services.microservicio_likes.loadbalancer.server.port=3000"
+      - "traefik.docker.network=dmz_network"
     depends_on:
       bbdd:
         condition: service_healthy
@@ -58,8 +90,6 @@ services:
       context: ./2_comments
       dockerfile: Dockerfile
     container_name: microservicio_comments
-    ports:
-      - "3002:3000"
     environment:
       - DB_HOST=bbdd
       - DB_PORT=5432
@@ -69,7 +99,14 @@ services:
     volumes:
       - ./2_comments/uploads:/app/uploads
     networks:
-      - dos_capas_network
+      - dmz_network
+      - internal_network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.microservicio_comments.rule=Host(`frontend.localhost`) && PathPrefix(`/comments`)"
+      - "traefik.http.routers.microservicio_comments.priority=10"
+      - "traefik.http.services.microservicio_comments.loadbalancer.server.port=3000"
+      - "traefik.docker.network=dmz_network"
     depends_on:
       bbdd:
         condition: service_healthy
@@ -79,8 +116,6 @@ services:
       context: ./3_posts
       dockerfile: Dockerfile
     container_name: microservicio_posts
-    ports:
-      - "3003:3000"
     environment:
       - DB_HOST=bbdd
       - DB_PORT=5432
@@ -90,7 +125,15 @@ services:
     volumes:
       - ./3_posts/uploads:/app/uploads
     networks:
-      - dos_capas_network
+      - dmz_network
+      - internal_network
+    labels:
+      - "traefik.enable=true"
+      # /posts para la API y /uploads para servir las imagenes subidas.
+      - "traefik.http.routers.microservicio_posts.rule=Host(`frontend.localhost`) && (PathPrefix(`/posts`) || PathPrefix(`/uploads`))"
+      - "traefik.http.routers.microservicio_posts.priority=10"
+      - "traefik.http.services.microservicio_posts.loadbalancer.server.port=3000"
+      - "traefik.docker.network=dmz_network"
     depends_on:
       bbdd:
         condition: service_healthy
@@ -98,6 +141,8 @@ services:
   bbdd:
     image: postgres:18.6-alpine3.24
     container_name: bbdd
+    labels:
+      - "traefik.enable=false"
     environment:
       POSTGRES_USER: usuario
       POSTGRES_PASSWORD: "123456"
@@ -113,11 +158,14 @@ services:
       retries: 10
       start_period: 10s
     networks:
-      - dos_capas_network
+      - internal_network
 
 volumes:
   bbdd_data:
 
 networks:
-  dos_capas_network:
+  internal_network:
+    driver: bridge
+  dmz_network:
+    name: dmz_network
     driver: bridge
