@@ -1,399 +1,144 @@
-# Minigram --- Backend con arquitectura de dos capas
+# Minigram — Arquitectura de microservicios
 
-Minigram es una red social tipo Instagram. El proyecto está organizado
-en **dos capas** desplegadas en contenedores separados:
+Minigram es una pequeña red social tipo Instagram: permite registrar usuarios, iniciar sesión, publicar imágenes con texto, ver un feed, dar likes y comentar publicaciones.
 
-1.  **Capa de aplicación (`backend`)**: Node.js 24 y Express 5. Gestiona
-    las rutas, las vistas EJS, la autenticación, las subidas de imágenes
-    y la lógica de negocio.
-2.  **Capa de datos (`bbdd`)**: PostgreSQL. Guarda los usuarios,
-    publicaciones, comentarios y likes.
+Esta fase divide la aplicación en varios servicios independientes, cada uno con su propia responsabilidad, detrás de un reverse proxy.
 
-Docker Compose conecta ambas capas mediante una red privada. El backend
-se conecta a PostgreSQL usando el nombre de servicio `bbdd`, no
-`localhost`.
+## Arquitectura
 
-## Tecnologías
-
--   Node.js 24 + Express 5 (ES modules, `"type": "module"`).
--   EJS para renderizar las vistas en el servidor.
--   PostgreSQL como base de datos relacional.
--   `pg` para conectar Node.js con PostgreSQL.
--   `bcrypt` para el hash de contraseñas.
--   `multer` para subir imágenes.
--   `cookie-parser` para leer cookies.
--   Docker y Docker Compose para ejecutar el backend y la base de datos
-    por separado.
-
-## Estructura del proyecto
-
-``` text
-2_dos-capas/
-├── backend/
-│   ├── Dockerfile
-│   ├── .dockerignore
-│   ├── package.json
-│   ├── package-lock.json
-│   ├── uploads/
-│   └── src/
-│       ├── server.js
-│       ├── database/
-│       │   └── database.js
-│       ├── middlewares/
-│       │   ├── auth.js
-│       │   └── upload.js
-│       ├── routers/
-│       ├── services/
-│       └── views/
-├── bbdd/
-│   └── schema.sql
-└── docker-compose.yml
-```
-
-La estructura concreta de `routers/`, `services/` y `views/` puede
-variar según los archivos que tenga el proyecto.
-
-## Arquitectura de dos capas
-
-``` text
+```text
 Navegador
    |
-   | HTTP :3000
+   | HTTP :80 (Host: frontend.localhost)
    v
-backend (Node.js + Express)
+Traefik (reverse proxy / API gateway)
+   |------------------------------|------------------------------|------------------------------|
+   | /auth                        | /posts, /uploads             | /comments                    | /like
+   v                              v                              v                              v
+microservicio_auth           microservicio_posts           microservicio_comments         microservicio_likes
+(Node.js + Express)          (Node.js + Express)           (Node.js + Express)            (Node.js + Express)
+   |                              |                              |                              |
+   '------------------------------+--------------+---------------+------------------------------'
+                                                 |
+                                                 v
+                                           bbdd (PostgreSQL)
+
+Frontend Angular (build estático servido con `serve` en el puerto 4200)
    |
-   | PostgreSQL, puerto interno 5432
-   v
-bbdd (PostgreSQL)
+   '---- servido también a través de Traefik en frontend.localhost
 ```
 
--   El puerto `3000` del backend se publica en el ordenador como
-    `localhost:3000`.
--   PostgreSQL escucha en el puerto `5432` dentro de la red de Docker.
--   El backend usa `DB_HOST=bbdd`.
--   No es necesario publicar el puerto `5432` al host salvo que se
-    quiera acceder a PostgreSQL desde una herramienta externa como
-    pgAdmin o un cliente SQL.
--   PostgreSQL no debe instalarse ni arrancarse dentro del contenedor
-    `backend`.
+## Servicios
 
-## `docker-compose.yml`
+| Servicio | Carpeta | Responsabilidad | Ruta expuesta por Traefik |
+| --- | --- | --- | --- |
+| `frontend` | `frontend/` | Interfaz web Angular (SPA). Consume la API con rutas relativas. | `frontend.localhost/` (catch-all) |
+| `microservicio_auth` | `4_auth/` | Registro, login y emisión de JWT. | `frontend.localhost/auth` |
+| `microservicio_posts` | `3_posts/` | Crear/listar/borrar posts, subir imágenes y servir `/uploads`. | `frontend.localhost/posts`, `frontend.localhost/uploads` |
+| `microservicio_comments` | `2_comments/` | Crear, listar y borrar comentarios de un post. | `frontend.localhost/comments` |
+| `microservicio_likes` | `1_likes/` | Consultar, contar y alternar likes de un post. | `frontend.localhost/like` |
+| `bbdd` | `bbdd/` | PostgreSQL con el esquema y datos iniciales. | No expuesta al host |
+| `traefik` | (imagen oficial) | Enruta peticiones al servicio correcto según el prefijo de ruta. | `:80` (app) y `:8080` (dashboard) |
 
-Este ejemplo corresponde a los nombres de servicios y variables
-utilizados en el proyecto:
+## Cómo funciona
 
-``` yaml
-services:
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: backend
-    ports:
-      - "3000:3000"
-    environment:
-      DB_HOST: bbdd
-      DB_PORT: 5432
-      DB_NAME: monolito
-      DB_USER: usuario
-      DB_PASSWORD: "123456"
-    networks:
-      - dos_capas_network
-    depends_on:
-      bbdd:
-        condition: service_healthy
+### Enrutamiento
 
-  bbdd:
-    image: postgres:18.6-alpine3.24
-    container_name: bbdd
-    environment:
-      POSTGRES_USER: usuario
-      POSTGRES_PASSWORD: "123456"
-      POSTGRES_DB: monolito
-    volumes:
-      - ./bbdd/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
-    networks:
-      - dos_capas_network
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U usuario -d monolito"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
+Traefik escucha en el puerto `80` y enruta por `Host` + `PathPrefix`:
 
-networks:
-  dos_capas_network:
-    driver: bridge
+- `frontend.localhost/auth/*` -> `microservicio_auth:3000`
+- `frontend.localhost/posts/*` y `frontend.localhost/uploads/*` -> `microservicio_posts:3000`
+- `frontend.localhost/comments/*` -> `microservicio_comments:3000`
+- `frontend.localhost/like/*` -> `microservicio_likes:3000`
+- El resto de `frontend.localhost/*` -> `frontend:4200`
+
+El frontend usa rutas relativas (`/auth`, `/posts`, `/comments`, `/like`, `/uploads`), así que todas las llamadas pasan por Traefik sin depender de puertos internos.
+
+### Autenticación
+
+- El login (`POST /auth/login`) valida credenciales en PostgreSQL y devuelve un JWT.
+- El frontend guarda el token en `localStorage` y lo envía en la cabecera `Authorization: Bearer <token>`.
+- Los microservicios protegidos verifican el token con `jsonwebtoken` en el middleware `isAuth`.
+
+### Microservicios y endpoints principales
+
+**Auth (`/auth`)**
+- `POST /auth/register` — crea un usuario (contraseña hasheada con `bcrypt`).
+- `POST /auth/login` — devuelve `{ token }` si las credenciales son válidas.
+- `GET /auth/logout` — limpia la cookie de usuario.
+
+**Posts (`/posts`)**
+- `GET /posts/feed` — devuelve el feed (requiere JWT).
+- `POST /posts/upload-image` — sube una imagen con `multer` y devuelve su nombre de archivo.
+- `POST /posts/create-post` — crea un post con `caption` e `image_filename`.
+- `GET /posts/delete-post/:id` — elimina un post propio.
+
+**Comments (`/comments`)**
+- `GET /comments/list/:postId` — lista comentarios de un post.
+- `POST /comments/create/:postId` — crea un comentario.
+- `POST /comments/delete/:commentId` — borra un comentario propio.
+
+**Likes (`/like`)**
+- `GET /like/count/:postId` — número de likes.
+- `GET /like/doILike/:postId` — indica si el usuario actual ha dado like.
+- `GET /like/switch-like/:postId` — da o quita el like (toggle).
+
+### Base de datos
+
+Todos los microservicios comparten la misma base de datos PostgreSQL (`monolito`). El esquema se inicializa desde `bbdd/schema.sql` y los datos de ejemplo desde `bbdd/seed.sql` al crear el contenedor por primera vez.
+
+Tablas: `users`, `posts`, `comments`, `likes`.
+
+## Redes Docker
+
+- `dmz_network`: red expuesta al reverse proxy. Conecta Traefik, el frontend y los microservicios.
+- `internal_network`: red interna. Conecta los microservicios con PostgreSQL; la base de datos no queda accesible desde fuera.
+
+## Ejecución
+
+Requisitos: Docker y Docker Compose.
+
+Desde la carpeta `4_microservicios`:
+
+```sh
+docker compose build
+docker compose up -d
 ```
 
-> **Nota:** `depends_on` con `condition: service_healthy` hace que
-> Compose espere a que PostgreSQL acepte conexiones antes de iniciar el
-> backend. Esto no sustituye el manejo de errores de conexión en la
-> aplicación.
+Abrir la aplicación:
 
-## Dockerfile del backend
+- App: http://frontend.localhost
+- Dashboard de Traefik: http://localhost:8080
 
-Guarda este archivo como `backend/Dockerfile`:
+Para detener los servicios:
 
-``` dockerfile
-FROM node:24.21-alpine3.24
-
-WORKDIR /app
-
-RUN apk add --no-cache python3 make g++
-
-COPY package.json package-lock.json ./
-RUN npm ci
-
-COPY . .
-
-RUN mkdir -p uploads
-
-EXPOSE 3000
-
-CMD ["npm", "start"]
-```
-
-Este contenedor ejecuta únicamente Node.js. No instala PostgreSQL ni
-ejecuta `initdb` o `pg_ctl`: el servidor de base de datos vive en el
-servicio `bbdd`.
-
-El `package.json` debe incluir un script `start` que arranque el
-servidor, por ejemplo:
-
-``` json
-"scripts": {
-  "dev": "nodemon src/server.js --ext js,ejs --ignore node_modules/",
-  "start": "node src/server.js"
-}
-```
-
-Si se ha eliminado `src/database/init.js`, elimina también el script
-`"db:init"` del `package.json` y no ejecutes `npm run db:init` desde el
-Dockerfile.
-
-## Conexión de PostgreSQL: `src/database/database.js`
-
-El backend debe utilizar las variables definidas en Compose. Por
-ejemplo:
-
-``` javascript
-import { Pool } from 'pg';
-
-const db = new Pool({
-  host: process.env.DB_HOST || 'bbdd',
-  port: Number(process.env.DB_PORT || 5432),
-  database: process.env.DB_NAME || 'monolito',
-  user: process.env.DB_USER || 'usuario',
-  password: process.env.DB_PASSWORD || '123456'
-});
-
-export default db;
-```
-
-Puntos importantes:
-
--   Usa `DB_NAME`, no `NAME`, porque esa es la variable configurada en
-    Compose.
--   Usa `bbdd` como host dentro de Docker; `localhost` apunta al propio
-    contenedor del backend.
--   La base de datos configurada aquí debe coincidir con `POSTGRES_DB`
-    en el servicio `bbdd`.
--   Reutiliza este `Pool` compartido desde los servicios de la
-    aplicación, en lugar de crear pools distintos en cada archivo.
--   En producción, guarda las credenciales en variables de entorno o
-    secretos y no uses contraseñas de ejemplo.
-
-## Inicialización del esquema
-
-El archivo `bbdd/schema.sql` se monta en
-`/docker-entrypoint-initdb.d/schema.sql`. La imagen oficial de
-PostgreSQL ejecuta los scripts de esa carpeta **solo cuando inicializa
-un directorio de datos vacío por primera vez**.
-
-Por tanto:
-
--   Comprueba que `bbdd/schema.sql` contiene las tablas y restricciones
-    que necesita la aplicación.
--   Si el contenedor ya tiene un volumen/directorio de datos
-    inicializado, editar `schema.sql` no vuelve a ejecutar el archivo
-    automáticamente.
--   No elimines volúmenes con `docker compose down -v` salvo que quieras
-    borrar los datos de la base de datos.
--   El servicio `backend` no debe arrancar un servidor PostgreSQL propio
-    ni intentar crear una base de datos local.
-
-Tablas que la aplicación puede necesitar, según el esquema del proyecto:
-
--   `users`: usuarios y hashes de contraseñas.
--   `posts`: publicaciones vinculadas a usuarios.
--   `comments`: comentarios vinculados a publicaciones y usuarios.
--   `likes`: relaciones entre usuarios y publicaciones, con una
-    restricción única para evitar likes duplicados.
-
-Confirma los nombres, columnas y restricciones reales en
-`bbdd/schema.sql`; no se deben dar por creadas tablas que no estén
-definidas ahí.
-
-## Dockerignore
-
-Crea `backend/.dockerignore` para evitar copiar dependencias y archivos
-locales innecesarios a la imagen:
-
-``` text
-node_modules
-npm-debug.log
-.git
-.env
-uploads
-```
-
-Si las imágenes subidas deben conservarse al recrear contenedores,
-configura un volumen específico para `uploads` en Compose. El
-`.dockerignore` evita incluir los archivos locales en la imagen, pero no
-configura persistencia por sí solo.
-
-## Comandos habituales
-
-Ejecuta los comandos desde la carpeta `2_dos-capas`, donde está
-`docker-compose.yml`.
-
-### Validar la configuración
-
-``` bash
-docker compose config
-```
-
-### Construir y arrancar los servicios
-
-``` bash
-docker compose up -d --build
-```
-
-### Consultar el estado
-
-``` bash
-docker compose ps
-```
-
-### Ver los registros
-
-``` bash
-docker compose logs -f backend
-docker compose logs -f bbdd
-```
-
-### Comprobar que PostgreSQL acepta conexiones
-
-``` bash
-docker compose exec bbdd pg_isready -U usuario -d monolito
-```
-
-La respuesta esperada es similar a:
-
-``` text
-/var/run/postgresql:5432 - accepting connections
-```
-
-### Abrir una consola SQL
-
-``` bash
-docker compose exec bbdd psql -U usuario -d monolito
-```
-
-Dentro de `psql`, puedes listar las tablas con:
-
-``` sql
-\dt
-```
-
-### Reiniciar solo el backend
-
-``` bash
-docker compose up -d --build --force-recreate backend
-```
-
-### Detener los servicios
-
-``` bash
+```sh
 docker compose down
 ```
 
-Este comando elimina los contenedores, pero no borra automáticamente los
-datos persistentes almacenados en un volumen nombrado.
+> Nota: el esquema SQL solo se ejecuta automáticamente cuando el volumen de PostgreSQL se inicializa por primera vez. Si cambias `schema.sql` o `seed.sql` y necesitas reaplicar, elimina también el volumen con `docker compose down -v` (esto borra los datos).
 
-## Solución de problemas
+## Estructura de carpetas
 
-### `failed to read dockerfile: open Dockerfile: no such file or directory`
-
-Comprueba que exista `backend/Dockerfile` y que Compose tenga:
-
-``` yaml
-build:
-  context: ./backend
-  dockerfile: Dockerfile
+```text
+4_microservicios/
+├── 1_likes/          # Microservicio de likes
+├── 2_comments/       # Microservicio de comentarios
+├── 3_posts/          # Microservicio de posts e imágenes
+├── 4_auth/           # Microservicio de autenticación
+├── bbdd/             # schema.sql y seed.sql
+├── frontend/         # Aplicación Angular
+├── docker-compose.yml
+└── readme.md
 ```
 
-### `ECONNREFUSED ...:5432`
+Cada microservicio sigue la misma estructura interna:
 
-PostgreSQL todavía no acepta conexiones, el host o el puerto son
-incorrectos, o el backend no está en la misma red. Comprueba:
-
-``` bash
-docker compose ps
-docker compose logs bbdd
-docker compose exec bbdd pg_isready -U usuario -d monolito
+```text
+src/
+├── server.js         # Punto de entrada Express
+├── routers/          # Rutas HTTP
+├── services/         # Lógica de negocio y acceso a datos
+├── middlewares/      # Auth, subida de archivos, etc.
+└── database/         # Pool de conexión PostgreSQL
 ```
-
-Usa `DB_HOST=bbdd`, no `localhost`, en el contenedor del backend.
-
-### `database "monolito_pgadmin" does not exist`
-
-Algún archivo sigue usando el nombre antiguo. Busca en el proyecto
-`monolito_pgadmin` y revisa especialmente `src/database/database.js`. La
-configuración debe usar `process.env.DB_NAME || 'monolito'`. Después
-reconstruye el backend:
-
-``` bash
-docker compose up -d --build --force-recreate backend
-```
-
-### PostgreSQL acepta conexiones, pero faltan tablas
-
-Comprueba `bbdd/schema.sql` y lista las tablas con:
-
-``` bash
-docker compose exec bbdd psql -U usuario -d monolito -c "\dt"
-```
-
-Recuerda que los scripts de `/docker-entrypoint-initdb.d/` solo se
-ejecutan en la inicialización inicial de un directorio de datos vacío.
-
-## Organización del código
-
-Mantén la separación de responsabilidades dentro del backend:
-
--   **Routers:** declaran las URL y los middlewares que necesita cada
-    ruta.
--   **Services:** contienen la lógica de negocio y las consultas a la
-    base de datos.
--   **Middlewares:** gestionan tareas transversales como autenticación y
-    subida de archivos.
--   **Views:** contienen las plantillas EJS.
--   **Database:** centraliza el pool de conexión PostgreSQL.
-
-Aunque el despliegue tiene dos capas, el backend sigue siendo una
-aplicación Node/Express que puede contener routers, servicios y vistas.
-La separación en dos capas se refiere a la aplicación y la base de datos
-en servicios/contenedores diferentes, no a que cada carpeta sea un
-contenedor.
-
-## Resumen
-
--   `backend`: Node.js + Express, puerto `3000`.
--   `bbdd`: PostgreSQL, puerto interno `5432`.
--   Base de datos: `monolito`.
--   Usuario: `usuario`.
--   Host de PostgreSQL desde el backend: `bbdd`.
--   Esquema SQL: `bbdd/schema.sql`.
--   Arranque: `docker compose up -d --build`.
